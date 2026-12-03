@@ -69,13 +69,8 @@ textarea{flex:1;resize:none;font:inherit;color:var(--ink);background:var(--bg);b
   <p class="empty" id="stat" style="margin-top:-6px">PDF وWord وTXT</p>
   <ul id="files" aria-live="polite"></ul>
   <button class="ghost danger" id="wipe" hidden>حذف كل الملفات والمحادثة</button>
-  <details class="key" id="keybox">
-    <summary>مفتاح Claude API</summary>
-    <div><input id="key" type="password" placeholder="sk-ant-..." autocomplete="off"><button class="ghost" id="savekey">حفظ</button></div>
-    <p>يُحفظ في متصفحك فقط. احصل عليه من <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a></p>
-  </details>
   <div class="privacy"><b>Your Files, Your Data</b>
-    ملفاتك تُعالج وتُحفظ داخل متصفحك فقط، ولا تُستخدم لتدريب أي نموذج. عند طرح سؤال، تُرسل الأجزاء المرتبطة به فقط إلى Claude لتكوين الإجابة.</div>
+    كل شيء يعمل داخل جهازك: الملفات والبحث والذكاء الاصطناعي نفسه. لا شيء يُرسل إلى أي خادم، ولا تُستخدم ملفاتك لتدريب أي نموذج.</div>
 </aside>
 
 <main>
@@ -89,10 +84,11 @@ textarea{flex:1;resize:none;font:inherit;color:var(--ink);background:var(--bg);b
 
 <script type="module">
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2";
+import { CreateMLCEngine } from "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.78/+esm";
 env.allowLocalModels = false;
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
-const MIN_SCORE = 0.80, TOP_K = 5, MAX_MB = 20, MODEL = "claude-sonnet-4-6";
+const MIN_SCORE = 0.80, TOP_K = 5, MAX_MB = 20, MODEL = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
 const NOT_FOUND = "لم أجد هذه المعلومة في الملفات التي رفعتها.";
 const SYSTEM = `أنت مساعد يجيب عن أسئلة المستخدم اعتمادًا على المقاطع المرفقة من ملفاته فقط.
 - لا تستخدم أي معرفة خارجية ولا تخمّن.
@@ -105,6 +101,14 @@ const $ = s => document.querySelector(s);
 const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e };
 const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const stat = t => $('#stat').textContent = t;
+
+/* ---------- نموذج الإجابة داخل المتصفح (مجاني) ---------- */
+let llmP;
+const getLLM = () => {
+  if (!navigator.gpu) throw new Error('متصفحك لا يدعم WebGPU. استخدم Google Chrome على الكمبيوتر (أو أندرويد حديث).');
+  return llmP ??= CreateMLCEngine(MODEL, { initProgressCallback: p => stat('جارٍ تحميل نموذج الإجابة (مرة واحدة): ' + Math.round((p.progress || 0) * 100) + '%') })
+    .catch(e => { llmP = null; throw e });
+};
 
 /* ---------- التخزين (IndexedDB) ---------- */
 const idb = new Promise((res, rej) => {
@@ -219,16 +223,10 @@ $('#wipe').onclick = async () => {
   await clearAll(); log.replaceChildren(); const h = el('p', 'hint', 'ارفع ملفًا أولًا، ثم اسأل عن أي شيء بداخله.'); h.id = 'hint'; log.append(h); loadFiles();
 };
 
-/* ---------- المفتاح ---------- */
-const getKey = () => localStorage.getItem('mpai_key') || '';
-$('#key').value = getKey(); if (!getKey()) $('#keybox').open = true;
-$('#savekey').onclick = () => { localStorage.setItem('mpai_key', $('#key').value.trim()); $('#keybox').open = false };
-
 /* ---------- السؤال ---------- */
 async function ask(question) {
   const files = await getAll();
   if (!files.length) return { answer: NOT_FOUND, sources: [] };
-  if (!getKey()) throw new Error('أدخل مفتاح Claude API أولًا من الشريط الجانبي.');
   const [qe] = await embed([question], 'query');
   const hits = [];
   for (const f of files) for (const c of f.chunks) {
@@ -237,14 +235,13 @@ async function ask(question) {
   hits.sort((a, b) => b.score - a.score); hits.length = Math.min(hits.length, TOP_K);
   if (!hits.length) return { answer: NOT_FOUND, sources: [] };
   const ctx = hits.map((h, i) => `[${i + 1}] (الملف: ${h.file}${h.page ? '، صفحة ' + h.page : ''})\n${h.text}`).join('\n\n');
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': getKey(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model: MODEL, max_tokens: 1000, system: SYSTEM, messages: [{ role: 'user', content: `المقاطع:\n${ctx}\n\nالسؤال: ${question}` }] })
+  const llm = await getLLM();
+  stat('جارٍ كتابة الإجابة…');
+  const r = await llm.chat.completions.create({
+    temperature: 0.1, max_tokens: 700,
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `المقاطع:\n${ctx}\n\nالسؤال: ${question}` }]
   });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error('خطأ من Claude: ' + (j.error?.message || r.status));
-  let answer = j.content[0].text.trim();
+  let answer = r.choices[0].message.content.trim();
   if (answer.includes(NOT_FOUND)) return { answer: NOT_FOUND, sources: [] };
   let used = hits; const m = answer.match(/المصادر:\s*([\d,\s]+)\s*$/);
   if (m) {
