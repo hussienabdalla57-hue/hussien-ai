@@ -126,6 +126,7 @@ const clearAll = () => tx('readwrite', s => s.clear());
 /* ---------- Embeddings داخل المتصفح ---------- */
 let extractor;
 const getEmb = () => extractor ??= pipeline('feature-extraction', 'Xenova/multilingual-e5-small', {
+  device: 'wasm',
   dtype: 'q8',
   progress_callback: p => { if (p.status === 'progress') stat(`جارٍ تحميل نموذج البحث (مرة واحدة) ${Math.round(p.progress)}%`) }
 });
@@ -268,11 +269,23 @@ async function ask(question) {
   const ctx = hits.map((h, i) => `[${i + 1}] (الملف: ${h.file}${h.page ? '، صفحة ' + h.page : ''})\n${h.text}`).join('\n\n');
 
   let answer;
-  if (getKey()) answer = await viaGemini(ctx, question);
-  else if (await hasGPU()) answer = await viaLocal(ctx, question);
-  else {  // لا مفتاح ولا GPU: نعرض أقرب الأجزاء بدون توليد إجابة
-    const top = hits.slice(0, 3);
-    return { answer: 'أقرب ما وجدته في ملفاتك للسؤال:\n\n' + top.map(h => '• ' + h.text).join('\n\n') + '\n\nلإجابة مكتوبة، أضف مفتاح Gemini المجاني من الشريط الجانبي.', sources: top };
+  if (getKey()) {
+    answer = await viaGemini(ctx, question);
+  } else {
+    // قد يظهر WebGPU في المتصفح لكنه لا يكون متوافقًا فعليًا مع WebLLM.
+    // نحاول النموذج المحلي، وإذا فشل نعرض المقاطع المسترجعة بدل توقف البرنامج.
+    try {
+      if (!(await hasGPU())) throw new Error('WebGPU غير متاح');
+      answer = await viaLocal(ctx, question);
+    } catch (localError) {
+      const top = hits.slice(0, 3);
+      return {
+        answer: 'تعذر تشغيل نموذج الإجابة المحلي على هذا الجهاز.\n\nأقرب مقاطع وجدتها في ملفاتك:\n\n' +
+          top.map(h => '• ' + h.text).join('\n\n') +
+          '\n\nللحصول على إجابة مكتوبة، أضف مفتاح Gemini المجاني من الشريط الجانبي. لا تحتاج إلى كارت شاشة لهذا الخيار.',
+        sources: top
+      };
+    }
   }
   if (answer.includes(NOT_FOUND)) return { answer: NOT_FOUND, sources: [] };
   let used = hits; const m = answer.match(/المصادر:\s*([\d,\s]+)\s*$/);
