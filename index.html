@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Private AI</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f3;--panel:#fff;--ink:#16222b;--mute:#5d6b76;--line:#d9e0e5;--acc:#0e6b73;--acc-ink:#fff;--soft:#e3f0f1;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#10171c;--panel:#18222a;--ink:#e8eef2;--mute:#93a3ae;--line:#2a3843;--acc:#4fb3bb;--acc-ink:#07181a;--soft:#1b3237;--bad:#f2b8b5}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.7 "IBM Plex Sans Arabic",system-ui,sans-serif}
+.app{max-width:1100px;margin:0 auto;padding:24px 16px;display:grid;grid-template-columns:320px 1fr;gap:20px;min-height:100vh}
+h1{margin:0;font-size:28px;font-weight:700}
+header{grid-column:1/-1}
+header p{margin:4px 0 0;color:var(--mute)}
+aside,main{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+aside{display:flex;flex-direction:column;gap:14px;align-self:start}
+button{font:inherit;cursor:pointer}
+button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.btn{background:var(--acc);color:var(--acc-ink);border:0;border-radius:8px;padding:10px 14px;font-weight:600}
+.btn:disabled{opacity:.5;cursor:default}
+.ghost{background:none;border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:8px 12px}
+.danger{color:var(--bad)}
+ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+li.f{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+li.f .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li.f small{color:var(--mute);display:block;direction:ltr;text-align:right}
+li.f button{border:0;background:none;color:var(--mute);font-size:18px;padding:2px 8px}
+li.f button:hover{color:var(--bad)}
+.empty{color:var(--mute);font-size:14px;margin:0}
+.privacy{background:var(--soft);border-radius:8px;padding:12px;font-size:14px}
+.privacy b{display:block;margin-bottom:2px}
+main{display:flex;flex-direction:column;min-height:70vh}
+#log{flex:1;display:flex;flex-direction:column;gap:14px;overflow-y:auto;padding-bottom:12px}
+.m{max-width:85%;padding:10px 14px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.m.u{align-self:flex-start;background:var(--acc);color:var(--acc-ink)}
+.m.a{align-self:flex-end;background:var(--bg)}
+.m.err{color:var(--bad)}
+.src{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:14px;white-space:normal}
+.src b{display:block}
+.src details{margin-top:4px}
+.src summary{cursor:pointer}
+.src blockquote{margin:6px 0;padding:6px 10px;border-inline-start:3px solid var(--acc);color:var(--mute);white-space:pre-wrap}
+form{display:flex;gap:8px;border-top:1px solid var(--line);padding-top:12px}
+textarea{flex:1;resize:none;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:140px}
+.hint{margin:auto;color:var(--mute);text-align:center}
+@media(max-width:800px){.app{grid-template-columns:1fr}.m{max-width:95%}}
+@media(prefers-reduced-motion:no-preference){.m{animation:in .2s ease-out}@keyframes in{from{opacity:0}}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <h1>My Private AI</h1>
+  <p>ارفع ملفاتك واسأل عنها بدلًا من نسخ محتواها إلى أدوات الذكاء الاصطناعي.</p>
+</header>
+
+<aside>
+  <input id="pick" type="file" multiple accept=".pdf,.docx,.txt" hidden>
+  <button class="btn" id="up">Upload Files</button>
+  <p class="empty" style="margin-top:-6px">PDF وWord وTXT، حتى 20 ميجابايت للملف</p>
+  <ul id="files" aria-live="polite"></ul>
+  <button class="ghost danger" id="wipe" hidden>حذف كل الملفات والمحادثة</button>
+  <div class="privacy"><b>Your Files, Your Data</b>
+    ملفاتك لا تُستخدم لتدريب أي نموذج. عند طرح سؤال، تُرسل الأجزاء المرتبطة به فقط إلى Claude لتكوين الإجابة.</div>
+</aside>
+
+<main>
+  <div id="log"><p class="hint" id="hint">ارفع ملفًا أولًا، ثم اسأل عن أي شيء بداخله.</p></div>
+  <form id="form">
+    <textarea id="q" rows="1" placeholder="اكتب سؤالك عن ملفاتك…" aria-label="سؤالك"></textarea>
+    <button class="btn" id="send">إرسال</button>
+  </form>
+</main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const log = $('#log'), files = $('#files');
+const api = async (url, opt) => {
+  const r = await fetch(url, opt);
+  if (!r.ok) { let m = 'حدث خطأ غير متوقع.'; try { m = (await r.json()).detail || m } catch {} throw new Error(m) }
+  return r.json();
+};
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e };
+const kb = n => n > 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1, Math.round(n/1024))+' KB';
+
+async function loadFiles() {
+  const { files: list } = await api('/api/files');
+  files.replaceChildren();
+  if (!list.length) files.append(el('p', 'empty', 'لا توجد ملفات بعد.'));
+  for (const f of list) {
+    const li = el('li', 'f'), n = el('div', 'n'), x = el('button', '', '✕');
+    n.append(el('span', '', '📄 ' + f.name), el('small', '', kb(f.size)));
+    n.title = f.name; x.title = 'حذف الملف'; x.setAttribute('aria-label', 'حذف ' + f.name);
+    x.onclick = async () => { x.disabled = true; try { await api('/api/files/' + f.id, { method: 'DELETE' }) } catch (e) { alert(e.message) } loadFiles() };
+    li.append(n, x); files.append(li);
+  }
+  $('#wipe').hidden = !list.length;
+}
+
+function say(role, text, sources) {
+  $('#hint')?.remove();
+  const m = el('div', 'm ' + role, text);
+  if (sources?.length) {
+    const s = el('div', 'src'); s.append(el('b', '', 'Sources'));
+    const byFile = {};
+    sources.forEach(h => (byFile[h.file] ??= []).push(h));
+    for (const [name, hs] of Object.entries(byFile)) {
+      const pages = [...new Set(hs.map(h => h.page).filter(Boolean))];
+      const d = el('details'), sm = el('summary', '', '📄 ' + name + (pages.length ? ' (ص ' + pages.join('، ') + ')' : ''));
+      d.append(sm); hs.forEach(h => d.append(el('blockquote', '', h.text)));
+      s.append(d);
+    }
+    m.append(s);
+  }
+  log.append(m); log.scrollTop = log.scrollHeight;
+  return m;
+}
+
+$('#up').onclick = () => $('#pick').click();
+$('#pick').onchange = async e => {
+  const fs = [...e.target.files]; e.target.value = '';
+  if (!fs.length) return;
+  const btn = $('#up'); btn.disabled = true; btn.textContent = 'جارٍ المعالجة…';
+  for (const f of fs) {                       // ملف ملف، علشان رسالة الخطأ تبقى واضحة
+    const fd = new FormData(); fd.append('files', f);
+    try { await api('/api/upload', { method: 'POST', body: fd }) } catch (err) { alert(err.message) }
+  }
+  btn.disabled = false; btn.textContent = 'Upload Files'; loadFiles();
+};
+
+$('#wipe').onclick = async () => {
+  if (!confirm('سيتم حذف كل الملفات وبياناتها والمحادثة نهائيًا. متأكد؟')) return;
+  try { await api('/api/all', { method: 'DELETE' }) } catch (e) { return alert(e.message) }
+  log.replaceChildren(el('p', 'hint', 'ارفع ملفًا أولًا، ثم اسأل عن أي شيء بداخله.')); log.firstChild.id = 'hint';
+  loadFiles();
+};
+
+const form = $('#form'), q = $('#q');
+q.oninput = () => { q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px' };
+q.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit() } };
+form.onsubmit = async e => {
+  e.preventDefault();
+  const text = q.value.trim(); if (!text) return;
+  q.value = ''; q.style.height = 'auto'; $('#send').disabled = true;
+  say('u', text);
+  const wait = say('a', '…');
+  try {
+    const r = await api('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: text }) });
+    wait.remove(); say('a', r.answer, r.sources);
+  } catch (err) { wait.remove(); say('a err', err.message) }
+  $('#send').disabled = false; q.focus();
+};
+
+loadFiles();
+</script>
+</body>
+</html>
