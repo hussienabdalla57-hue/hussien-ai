@@ -16,8 +16,9 @@ header{grid-column:1/-1}
 header p{margin:4px 0 0;color:var(--mute)}
 aside,main{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
 aside{display:flex;flex-direction:column;gap:14px;align-self:start}
-button{font:inherit;cursor:pointer}
-button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button,input{font:inherit}
+button{cursor:pointer}
+button:focus-visible,textarea:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .btn{background:var(--acc);color:var(--acc-ink);border:0;border-radius:8px;padding:10px 14px;font-weight:600}
 .btn:disabled{opacity:.5;cursor:default}
 .ghost{background:none;border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:8px 12px}
@@ -31,6 +32,11 @@ li.f button:hover{color:var(--bad)}
 .empty{color:var(--mute);font-size:14px;margin:0}
 .privacy{background:var(--soft);border-radius:8px;padding:12px;font-size:14px}
 .privacy b{display:block;margin-bottom:2px}
+.key summary{cursor:pointer;font-weight:500}
+.key div{display:flex;gap:6px;margin-top:8px}
+.key input{flex:1;min-width:0;direction:ltr;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px}
+.key p{font-size:13px;color:var(--mute);margin:6px 0 0}
+.key a{color:var(--acc)}
 main{display:flex;flex-direction:column;min-height:70vh}
 #log{flex:1;display:flex;flex-direction:column;gap:14px;overflow-y:auto;padding-bottom:12px}
 .m{max-width:85%;padding:10px 14px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -46,8 +52,9 @@ form{display:flex;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 textarea{flex:1;resize:none;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:140px}
 .hint{margin:auto;color:var(--mute);text-align:center}
 @media(max-width:800px){.app{grid-template-columns:1fr}.m{max-width:95%}}
-@media(prefers-reduced-motion:no-preference){.m{animation:in .2s ease-out}@keyframes in{from{opacity:0}}}
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 </head>
 <body>
 <div class="app">
@@ -59,11 +66,16 @@ textarea{flex:1;resize:none;font:inherit;color:var(--ink);background:var(--bg);b
 <aside>
   <input id="pick" type="file" multiple accept=".pdf,.docx,.txt" hidden>
   <button class="btn" id="up">Upload Files</button>
-  <p class="empty" style="margin-top:-6px">PDF وWord وTXT، حتى 20 ميجابايت للملف</p>
+  <p class="empty" id="stat" style="margin-top:-6px">PDF وWord وTXT</p>
   <ul id="files" aria-live="polite"></ul>
   <button class="ghost danger" id="wipe" hidden>حذف كل الملفات والمحادثة</button>
+  <details class="key" id="keybox">
+    <summary>مفتاح Claude API</summary>
+    <div><input id="key" type="password" placeholder="sk-ant-..." autocomplete="off"><button class="ghost" id="savekey">حفظ</button></div>
+    <p>يُحفظ في متصفحك فقط. احصل عليه من <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a></p>
+  </details>
   <div class="privacy"><b>Your Files, Your Data</b>
-    ملفاتك لا تُستخدم لتدريب أي نموذج. عند طرح سؤال، تُرسل الأجزاء المرتبطة به فقط إلى Claude لتكوين الإجابة.</div>
+    ملفاتك تُعالج وتُحفظ داخل متصفحك فقط، ولا تُستخدم لتدريب أي نموذج. عند طرح سؤال، تُرسل الأجزاء المرتبطة به فقط إلى Claude لتكوين الإجابة.</div>
 </aside>
 
 <main>
@@ -75,85 +87,185 @@ textarea{flex:1;resize:none;font:inherit;color:var(--ink);background:var(--bg);b
 </main>
 </div>
 
-<script>
-const $ = s => document.querySelector(s);
-const log = $('#log'), files = $('#files');
-const api = async (url, opt) => {
-  const r = await fetch(url, opt);
-  if (!r.ok) { let m = 'حدث خطأ غير متوقع.'; try { m = (await r.json()).detail || m } catch {} throw new Error(m) }
-  return r.json();
-};
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e };
-const kb = n => n > 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1, Math.round(n/1024))+' KB';
+<script type="module">
+import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2";
+env.allowLocalModels = false;
+pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
+const MIN_SCORE = 0.80, TOP_K = 5, MAX_MB = 20, MODEL = "claude-sonnet-4-6";
+const NOT_FOUND = "لم أجد هذه المعلومة في الملفات التي رفعتها.";
+const SYSTEM = `أنت مساعد يجيب عن أسئلة المستخدم اعتمادًا على المقاطع المرفقة من ملفاته فقط.
+- لا تستخدم أي معرفة خارجية ولا تخمّن.
+- إذا لم تكفِ المقاطع للإجابة، أجب بهذه العبارة حرفيًا وبدون أي إضافة: ${NOT_FOUND}
+- أجب بلغة السؤال وبإيجاز.
+- في آخر سطر منفصل اكتب أرقام المقاطع التي اعتمدت عليها بهذا الشكل: المصادر: 1,3
+  (لا تكتب هذا السطر إذا كانت الإجابة هي العبارة أعلاه).`;
+
+const $ = s => document.querySelector(s);
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e };
+const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+const stat = t => $('#stat').textContent = t;
+
+/* ---------- التخزين (IndexedDB) ---------- */
+const idb = new Promise((res, rej) => {
+  const r = indexedDB.open('mpai', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath: 'id' });
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+const tx = async (mode, fn) => { const d = await idb; return new Promise((res, rej) => {
+  const t = d.transaction('files', mode), r = fn(t.objectStore('files'));
+  t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error) }) };
+const getAll = () => tx('readonly', s => s.getAll());
+const put = f => tx('readwrite', s => s.put(f));
+const del = id => tx('readwrite', s => s.delete(id));
+const clearAll = () => tx('readwrite', s => s.clear());
+
+/* ---------- Embeddings داخل المتصفح ---------- */
+let extractor;
+const getEmb = () => extractor ??= pipeline('feature-extraction', 'Xenova/multilingual-e5-small', {
+  dtype: 'q8',
+  progress_callback: p => { if (p.status === 'progress') stat(`جارٍ تحميل نموذج البحث (مرة واحدة) ${Math.round(p.progress)}%`) }
+});
+async function embed(texts, kind) {
+  const e = await getEmb(), out = [];
+  for (let i = 0; i < texts.length; i += 8) {
+    const o = await e(texts.slice(i, i + 8).map(t => kind + ': ' + t), { pooling: 'mean', normalize: true });
+    out.push(...o.tolist().map(v => Float32Array.from(v)));
+  }
+  return out;
+}
+const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s };
+
+/* ---------- استخراج النص والتقطيع ---------- */
+async function extract(f) {
+  const ext = f.name.split('.').pop().toLowerCase();
+  if (ext === 'txt') return [[0, await f.text()]];
+  if (ext === 'docx') return [[0, (await mammoth.extractRawText({ arrayBuffer: await f.arrayBuffer() })).value]];
+  if (ext === 'pdf') {
+    const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise, pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const c = await (await pdf.getPage(i)).getTextContent();
+      pages.push([i, c.items.map(x => x.str).join(' ')]);
+    }
+    return pages;
+  }
+  throw new Error('نوع غير مدعوم. المسموح PDF وDOCX وTXT.');
+}
+function chunk(text, size = 700, overlap = 100) {
+  const sents = text.split(/(?<=[.!?؟])\s+|\n+/).map(s => s.trim()).filter(Boolean), out = [];
+  let cur = '';
+  for (let s of sents) {
+    while (s.length > size) { if (cur) { out.push(cur); cur = '' } out.push(s.slice(0, size)); s = s.slice(size - overlap) }
+    if (cur && cur.length + s.length + 1 > size) { out.push(cur); cur = (cur.slice(-overlap) + ' ' + s).trim() }
+    else cur = (cur + ' ' + s).trim();
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/* ---------- الواجهة ---------- */
 async function loadFiles() {
-  const { files: list } = await api('/api/files');
-  files.replaceChildren();
-  if (!list.length) files.append(el('p', 'empty', 'لا توجد ملفات بعد.'));
+  const list = await getAll(), ul = $('#files');
+  ul.replaceChildren();
+  if (!list.length) ul.append(el('p', 'empty', 'لا توجد ملفات بعد.'));
   for (const f of list) {
     const li = el('li', 'f'), n = el('div', 'n'), x = el('button', '', '✕');
-    n.append(el('span', '', '📄 ' + f.name), el('small', '', kb(f.size)));
-    n.title = f.name; x.title = 'حذف الملف'; x.setAttribute('aria-label', 'حذف ' + f.name);
-    x.onclick = async () => { x.disabled = true; try { await api('/api/files/' + f.id, { method: 'DELETE' }) } catch (e) { alert(e.message) } loadFiles() };
-    li.append(n, x); files.append(li);
+    n.append(el('span', '', '📄 ' + f.name), el('small', '', kb(f.size))); n.title = f.name;
+    x.title = 'حذف الملف'; x.setAttribute('aria-label', 'حذف ' + f.name);
+    x.onclick = async () => { await del(f.id); loadFiles() };
+    li.append(n, x); ul.append(li);
   }
   $('#wipe').hidden = !list.length;
 }
-
+const log = $('#log');
 function say(role, text, sources) {
   $('#hint')?.remove();
   const m = el('div', 'm ' + role, text);
   if (sources?.length) {
     const s = el('div', 'src'); s.append(el('b', '', 'Sources'));
-    const byFile = {};
-    sources.forEach(h => (byFile[h.file] ??= []).push(h));
-    for (const [name, hs] of Object.entries(byFile)) {
+    const by = {}; sources.forEach(h => (by[h.file] ??= []).push(h));
+    for (const [name, hs] of Object.entries(by)) {
       const pages = [...new Set(hs.map(h => h.page).filter(Boolean))];
-      const d = el('details'), sm = el('summary', '', '📄 ' + name + (pages.length ? ' (ص ' + pages.join('، ') + ')' : ''));
-      d.append(sm); hs.forEach(h => d.append(el('blockquote', '', h.text)));
-      s.append(d);
+      const d = el('details', '', null); d.append(el('summary', '', '📄 ' + name + (pages.length ? ' (ص ' + pages.join('، ') + ')' : '')));
+      hs.forEach(h => d.append(el('blockquote', '', h.text))); s.append(d);
     }
     m.append(s);
   }
-  log.append(m); log.scrollTop = log.scrollHeight;
-  return m;
+  log.append(m); log.scrollTop = log.scrollHeight; return m;
 }
 
+/* ---------- الرفع ---------- */
 $('#up').onclick = () => $('#pick').click();
 $('#pick').onchange = async e => {
   const fs = [...e.target.files]; e.target.value = '';
-  if (!fs.length) return;
   const btn = $('#up'); btn.disabled = true; btn.textContent = 'جارٍ المعالجة…';
-  for (const f of fs) {                       // ملف ملف، علشان رسالة الخطأ تبقى واضحة
-    const fd = new FormData(); fd.append('files', f);
-    try { await api('/api/upload', { method: 'POST', body: fd }) } catch (err) { alert(err.message) }
+  for (const f of fs) {
+    try {
+      if (f.size > MAX_MB * 1048576) throw new Error(`الحجم أكبر من ${MAX_MB} ميجابايت.`);
+      stat('جارٍ قراءة ' + f.name + '…');
+      const chunks = [];
+      for (const [page, text] of await extract(f)) chunk(text).forEach(t => chunks.push({ t, p: page }));
+      if (!chunks.length) throw new Error('لم أجد نصًا قابلًا للقراءة (قد يكون الملف صورًا ممسوحة).');
+      stat('جارٍ تجهيز ' + f.name + '…');
+      const embs = await embed(chunks.map(c => c.t), 'passage');
+      chunks.forEach((c, i) => c.e = embs[i]);
+      await put({ id: crypto.randomUUID(), name: f.name, size: f.size, chunks });
+    } catch (err) { alert(f.name + ': ' + err.message) }
   }
-  btn.disabled = false; btn.textContent = 'Upload Files'; loadFiles();
+  btn.disabled = false; btn.textContent = 'Upload Files'; stat('PDF وWord وTXT'); loadFiles();
 };
-
 $('#wipe').onclick = async () => {
-  if (!confirm('سيتم حذف كل الملفات وبياناتها والمحادثة نهائيًا. متأكد؟')) return;
-  try { await api('/api/all', { method: 'DELETE' }) } catch (e) { return alert(e.message) }
-  log.replaceChildren(el('p', 'hint', 'ارفع ملفًا أولًا، ثم اسأل عن أي شيء بداخله.')); log.firstChild.id = 'hint';
-  loadFiles();
+  if (!confirm('سيتم حذف كل الملفات والمحادثة نهائيًا. متأكد؟')) return;
+  await clearAll(); log.replaceChildren(); const h = el('p', 'hint', 'ارفع ملفًا أولًا، ثم اسأل عن أي شيء بداخله.'); h.id = 'hint'; log.append(h); loadFiles();
 };
 
-const form = $('#form'), q = $('#q');
+/* ---------- المفتاح ---------- */
+const getKey = () => localStorage.getItem('mpai_key') || '';
+$('#key').value = getKey(); if (!getKey()) $('#keybox').open = true;
+$('#savekey').onclick = () => { localStorage.setItem('mpai_key', $('#key').value.trim()); $('#keybox').open = false };
+
+/* ---------- السؤال ---------- */
+async function ask(question) {
+  const files = await getAll();
+  if (!files.length) return { answer: NOT_FOUND, sources: [] };
+  if (!getKey()) throw new Error('أدخل مفتاح Claude API أولًا من الشريط الجانبي.');
+  const [qe] = await embed([question], 'query');
+  const hits = [];
+  for (const f of files) for (const c of f.chunks) {
+    const s = dot(qe, c.e); if (s >= MIN_SCORE) hits.push({ file: f.name, page: c.p, text: c.t, score: s });
+  }
+  hits.sort((a, b) => b.score - a.score); hits.length = Math.min(hits.length, TOP_K);
+  if (!hits.length) return { answer: NOT_FOUND, sources: [] };
+  const ctx = hits.map((h, i) => `[${i + 1}] (الملف: ${h.file}${h.page ? '، صفحة ' + h.page : ''})\n${h.text}`).join('\n\n');
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': getKey(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+    body: JSON.stringify({ model: MODEL, max_tokens: 1000, system: SYSTEM, messages: [{ role: 'user', content: `المقاطع:\n${ctx}\n\nالسؤال: ${question}` }] })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('خطأ من Claude: ' + (j.error?.message || r.status));
+  let answer = j.content[0].text.trim();
+  if (answer.includes(NOT_FOUND)) return { answer: NOT_FOUND, sources: [] };
+  let used = hits; const m = answer.match(/المصادر:\s*([\d,\s]+)\s*$/);
+  if (m) {
+    const nums = new Set(m[1].match(/\d+/g).map(Number));
+    used = hits.filter((_, i) => nums.has(i + 1)); if (!used.length) used = hits;
+    answer = answer.slice(0, m.index).trim();
+  }
+  return { answer, sources: used };
+}
+const q = $('#q'), form = $('#form');
 q.oninput = () => { q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px' };
 q.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit() } };
 form.onsubmit = async e => {
   e.preventDefault();
   const text = q.value.trim(); if (!text) return;
   q.value = ''; q.style.height = 'auto'; $('#send').disabled = true;
-  say('u', text);
-  const wait = say('a', '…');
-  try {
-    const r = await api('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: text }) });
-    wait.remove(); say('a', r.answer, r.sources);
-  } catch (err) { wait.remove(); say('a err', err.message) }
-  $('#send').disabled = false; q.focus();
+  say('u', text); const wait = say('a', '…');
+  try { const r = await ask(text); wait.remove(); say('a', r.answer, r.sources); }
+  catch (err) { wait.remove(); say('a err', err.message) }
+  stat('PDF وWord وTXT'); $('#send').disabled = false; q.focus();
 };
-
 loadFiles();
 </script>
 </body>
